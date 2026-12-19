@@ -145,18 +145,40 @@ function buildTransform(svg: ParsedSvg, x: number, y: number): string {
   return transforms.join(" ");
 }
 
+const ID_ATTR_REGEX = /(?<![A-Za-z0-9_.:-])id\s*=\s*(["'])([^"']+)\1/g;
+
+function collectIds(content: string, target: Set<string>): void {
+  ID_ATTR_REGEX.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = ID_ATTR_REGEX.exec(content)) !== null) {
+    const id = match[2];
+    if (id) {
+      target.add(id);
+    }
+  }
+}
+
 // Helper: Rename IDs to avoid collisions
-function namespaceIds(content: string, suffix: string): string {
+function namespaceIds(
+  content: string,
+  suffix: string,
+  usedIds: Set<string> = new Set(),
+): string {
   // Find all id attributes and build a map
   const idMap = new Map<string, string>();
-  const idRegex = /\bid="([^"]+)"/g;
+  ID_ATTR_REGEX.lastIndex = 0;
   let match: RegExpExecArray | null;
 
-  while ((match = idRegex.exec(content)) !== null) {
-    const oldId = match[1];
-    if (!oldId) continue;
+  while ((match = ID_ATTR_REGEX.exec(content)) !== null) {
+    const oldId = match[2];
+    if (!oldId || idMap.has(oldId)) continue;
 
-    const newId = `${oldId}${suffix}`;
+    let newId = `${oldId}${suffix}`;
+    let disambiguator = 1;
+    while (usedIds.has(newId)) {
+      newId = `${oldId}${suffix}_${disambiguator++}`;
+    }
+    usedIds.add(newId);
     idMap.set(oldId, newId);
   }
 
@@ -164,31 +186,29 @@ function namespaceIds(content: string, suffix: string): string {
     return content; // No IDs to rename
   }
 
-  // Replace id attributes
-  let result = content.replace(idRegex, (_, id: string) => {
-    return `id="${idMap.get(id) || id}"`;
+  // Replace id attributes (single or double quoted)
+  ID_ATTR_REGEX.lastIndex = 0;
+  let result = content.replace(ID_ATTR_REGEX, (_, quote: string, id: string) => {
+    return `id=${quote}${idMap.get(id) || id}${quote}`;
   });
 
-  // Replace references: url(#id)
-  result = result.replace(/url\(#([^)]+)\)/g, (match, id) => {
-    return idMap.has(id) ? `url(#${idMap.get(id)})` : match;
-  });
-
-  // Replace xlink:href="#id" and href="#id"
+  // Replace references: url(#id), url('#id'), url("#id") with optional whitespace
   result = result.replace(
-    /(xlink:href|href)="#([^"]+)"/g,
-    (match, attr, id) => {
-      return idMap.has(id) ? `${attr}="#${idMap.get(id)}"` : match;
-    }
+    /url\(\s*(["']?)#([^)"'\s]+)\1\s*\)/g,
+    (fullMatch, quote: string, id: string) => {
+      const mapped = idMap.get(id);
+      return mapped ? `url(${quote}#${mapped}${quote})` : fullMatch;
+    },
   );
 
-  // Replace style attributes containing url(#id)
-  result = result.replace(/style="([^"]*)"/g, (_match, styleContent: string) => {
-    const newStyle = styleContent.replace(/url\(#([^)]+)\)/g, (m: string, id: string) => {
-      return idMap.has(id) ? `url(#${idMap.get(id)})` : m;
-    });
-    return `style="${newStyle}"`;
-  });
+  // Replace xlink:href="#id" and href="#id" (single or double quoted)
+  result = result.replace(
+    /(?<![A-Za-z0-9_.:-])(xlink:href|href)\s*=\s*(["'])#([^"']+)\2/g,
+    (fullMatch, attr: string, quote: string, id: string) => {
+      const mapped = idMap.get(id);
+      return mapped ? `${attr}=${quote}#${mapped}${quote}` : fullMatch;
+    },
+  );
 
   return result;
 }
@@ -291,6 +311,7 @@ export function stackSvgsHorizontally(
   // Build combined SVG with ID namespacing
   let currentX = 0;
   const groups: string[] = [];
+  const usedIds = new Set<string>();
 
   for (let i = 0; i < normalizedSvgs.length; i++) {
     const svg = normalizedSvgs[i];
@@ -299,7 +320,13 @@ export function stackSvgsHorizontally(
     const yOffset = (maxHeight - svg.height) / 2; // Center vertically
 
     // Namespace IDs for all SVGs except the first to avoid collisions
-    const content = i === 0 ? svg.content : namespaceIds(svg.content, `__stack${i}`);
+    let content: string;
+    if (i === 0) {
+      collectIds(svg.content, usedIds);
+      content = svg.content;
+    } else {
+      content = namespaceIds(svg.content, `__stack${i}`, usedIds);
+    }
 
     const transform = buildTransform(svg, currentX, yOffset);
     groups.push(
@@ -366,6 +393,7 @@ export function stackSvgsVertically(
   // Build combined SVG with ID namespacing
   let currentY = 0;
   const groups: string[] = [];
+  const usedIds = new Set<string>();
 
   for (let i = 0; i < normalizedSvgs.length; i++) {
     const svg = normalizedSvgs[i];
@@ -374,7 +402,13 @@ export function stackSvgsVertically(
     const xOffset = (maxWidth - svg.width) / 2; // Center horizontally
 
     // Namespace IDs for all SVGs except the first to avoid collisions
-    const content = i === 0 ? svg.content : namespaceIds(svg.content, `__stack${i}`);
+    let content: string;
+    if (i === 0) {
+      collectIds(svg.content, usedIds);
+      content = svg.content;
+    } else {
+      content = namespaceIds(svg.content, `__stack${i}`, usedIds);
+    }
 
     const transform = buildTransform(svg, xOffset, currentY);
     groups.push(
